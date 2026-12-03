@@ -1,0 +1,13 @@
+{
+  "compilerOptions": {
+    "target": "ES2023",
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "strict": true,
+    "types": ["node", "bun-types"],
+    "noEmit": true,
+    "allowImportingTsExtensions": true,
+    "skipLibCheck": true
+  },
+  "include": ["extension.config.ts", "server/**/*.ts", "tests/exchange.test.ts", "tests/postgres.test.ts", "tests/status-visibility.postgres.test.ts"]
+}
