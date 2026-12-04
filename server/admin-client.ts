@@ -85,39 +85,34 @@ const statusBadgeRecord = z.strictObject({
 type StatusBadgeRecord = z.infer<typeof statusBadgeRecord>
 type StatusBadge = z.infer<typeof statusBadge>
 
-/**
- * Bind all calls to the server-provisioned Admin origin and token.
- * @param connection Server-provisioned Agency and connection binding.
- * @returns Scoped Admin integration operations.
- */
-export const adminClient = (connection: Connection) => {
-  /**
-   * Send a bounded request and deny redirect targets.
-   * @param path Fixed integration route suffix.
-   * @param body JSON request body for a write.
-   * @param method Method for requests that carry a body.
-   * @returns Unvalidated Admin response body.
-   */
-  const request = async (path: string, body?: unknown, method: 'POST' | 'PUT' = 'POST'): Promise<unknown> => {
-    const url = new URL(`/v1/integration/${path}`, connection.origin)
-    const headers = {
-      Accept: 'application/json',
-      Authorization: `Bearer ${connection.token}`
-    }
-    const response = await fetch(url, {
-      ...(body === undefined
-        ? { method: 'GET', headers }
-        : { method, headers: { ...headers, 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
-      redirect: 'error',
-      signal: AbortSignal.timeout(10_000)
-    })
-    if (!response.ok) {
-      await response.body?.cancel()
-      throw new AdminResponseError(response.status)
-    }
-    return readJson(response)
+const adminRequest = (connection: Pick<Connection, 'origin' | 'token'>) => async (path: string, body?: unknown, method: 'POST' | 'PUT' = 'POST'): Promise<unknown> => {
+  const url = new URL(`/v1/integration/${path}`, connection.origin)
+  const headers = {
+    Accept: 'application/json',
+    Authorization: `Bearer ${connection.token}`
   }
+  const response = await fetch(url, {
+    ...(body === undefined
+      ? { method: 'GET', headers }
+      : { method, headers: { ...headers, 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
+    redirect: 'error',
+    signal: AbortSignal.timeout(10_000)
+  })
+  if (!response.ok) {
+    await response.body?.cancel()
+    throw new AdminResponseError(response.status)
+  }
+  return readJson(response)
+}
 
+export const readAdminConnectionIdentity = async (credentials: Pick<Connection, 'origin' | 'token'>) => z.object({
+  agencyId: sourceId,
+  connectionId: sourceId,
+  agencyName: z.object({ en: z.string(), fr: z.string() })
+}).parse(await adminRequest(credentials)('connection'))
+
+export const adminClient = (connection: Connection) => {
+  const request = adminRequest(connection)
   return {
     /**
      * Read the scoped feed after the last durable decimal cursor.

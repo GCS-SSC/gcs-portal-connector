@@ -52,7 +52,10 @@ it('shows progress until readback confirms success and keeps the last success on
   await flushPromises()
   expect(request).toHaveBeenCalledWith(`${path}/1/sync/run`, expect.objectContaining({ method: 'POST' }))
   expect(wrapper.text()).toContain('Sync queued')
-  expect(sync.attributes('disabled')).toBeDefined()
+  expect(sync.attributes('disabled')).toBeUndefined()
+  await sync.trigger('click')
+  expect(wrapper.get('[role=alert]').text()).toContain('A sync is already queued')
+  expect(request).toHaveBeenCalledTimes(2)
   await vi.advanceTimersByTimeAsync(2000)
   expect(wrapper.text()).toContain('Sync in progress')
   await vi.advanceTimersByTimeAsync(2000)
@@ -74,7 +77,8 @@ it('requires fresh status after an ambiguous start failure and localizes persist
   await wrapper.get('button').trigger('click')
   await flushPromises()
   expect(wrapper.get('[role=alert]').text()).toContain('Could not confirm')
-  expect(wrapper.get('button[disabled]').text()).toBe('Sync current state')
+  expect(wrapper.get('button').attributes('disabled')).toBeUndefined()
+  await wrapper.get('button').trigger('click')
   const refresh = wrapper.findAll('button').find(button => button.text() === 'Refresh status')
   expect(refresh).toBeDefined()
   await refresh?.trigger('click')
@@ -107,7 +111,8 @@ it('ignores stale agency results and recovers from invalid status payloads', asy
   await flushPromises()
   expect(wrapper.text()).toContain('Configure the Portal Admin connection')
   expect(wrapper.find('time').exists()).toBe(false)
-  expect(wrapper.get('button[disabled]').text()).toBe('Sync current state')
+  expect(wrapper.get('button').attributes('disabled')).toBeUndefined()
+  await wrapper.get('button').trigger('click')
   expect(request).toHaveBeenLastCalledWith(`${path}/2/sync/status`, expect.objectContaining({ method: 'GET' }))
   await wrapper.setProps({ enabled: false })
   expect(wrapper.find('button').exists()).toBe(false)
@@ -128,7 +133,10 @@ it.each([
   const wrapper = mount(SyncCurrentState, { props: { agencyId: '1' } })
   await flushPromises()
   expect(wrapper.get('[role=alert]').text()).toContain(message)
-  expect(wrapper.get('button').attributes('disabled')).toBeDefined()
+  expect(wrapper.get('button').attributes('disabled')).toBeUndefined()
+  await wrapper.get('button').trigger('click')
+  expect(wrapper.get('[role=alert]').text()).toContain(message)
+  expect(request).toHaveBeenCalledTimes(1)
   expect(wrapper.findAll('dd').map(item => item.text())).toEqual(['Never', '3', '2'])
   wrapper.unmount()
 })
@@ -153,7 +161,7 @@ it('stops polling after a read failure, resumes on refresh and cancels polling o
 })
 
 it.each([
-  ['intake-group-pending', 'needs an intake group', 'nécessite un groupe de réception'],
+  ['intake-group-pending', 'needs an eligible default group or user', 'nécessite un groupe ou un utilisateur admissible'],
   ['intake-mapping-pending', 'needs a valid mapping', 'nécessite une correspondance valide'],
   ['application-publication-mapping-conflict', 'needs a valid mapping', 'nécessite une correspondance valide'],
   ['invalid-native-financial-mapping', 'invalid financial mapping', 'correspondance financière non valide'],

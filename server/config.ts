@@ -18,9 +18,10 @@ const secureOrigin = z.url().refine(value => {
     && url.pathname === '/' && !url.username && !url.password && !url.search && !url.hash
 }, 'Use an HTTPS origin or a loopback HTTP origin.')
 
-const connectionSchema = z.object({
+export const connectionSchema = z.object({
   hostAgencyId: nativeId,
   agencyId: sourceId,
+  agencyName: z.object({ en: z.string(), fr: z.string() }).optional(),
   connectionId: sourceId,
   origin: secureOrigin,
   intakeGroupId: nativeId.optional(),

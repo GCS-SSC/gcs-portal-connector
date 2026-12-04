@@ -58,7 +58,6 @@ export const receiveApplication = async (input: {
   if (!pinned.success || !allowsApplicant(pinned.data.proponentIds, applicantRecipientId)) {
     return blocked('application-publication-mapping-conflict')
   }
-  if (!connection.intakeGroupId) return pending('intake-group-pending')
   if (!authorization.receiveFundingCaseIntake || !authorization.projectFundingOpportunity) {
     return pending('intake-receipt-sdk-unavailable')
   }
@@ -80,7 +79,7 @@ export const receiveApplication = async (input: {
   const digest = createHash('sha256').update(JSON.stringify([sourceSystem, sourceSubmissionId])).digest()
   const applicationId = String((digest.readBigUInt64BE() % BigInt('9223372036854775807')) + BigInt(1))
   const result = await authorization.receiveFundingCaseIntake(trx, {
-    opportunityId, applicantRecipientId, groupId: connection.intakeGroupId,
+    opportunityId, applicantRecipientId, groupId: connection.intakeGroupId ?? null,
     applicationId, sourceSystem, sourceSubmissionId, sourceExport, application: sourceExport,
     revision: entry.revision,
     ...(entry.revision > 1 ? { expectedRevision: entry.revision - 1 } : {})

@@ -1,3 +1,4 @@
+import { readAgencyConnection } from './connection-settings.ts'
 import { createHash } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import {
@@ -327,8 +328,14 @@ export default defineGcsExtensionNitroPlugin(app => {
     run: async (context) => {
       let exchanged = false
       let exchangeUnavailable = false
-      for (const connection of readConnections()) {
+      const legacy = readConnections()
+      const db = extensionDb(context.db)
+      const saved = await db.selectFrom(SYNC_TABLE).select('agency_id').execute()
+      const agencyIds = new Set([...legacy.map(connection => connection.hostAgencyId), ...saved.map(row => String(row.agency_id))])
+      for (const agencyId of agencyIds) {
         try {
+          const connection = await readAgencyConnection(db, agencyId, legacy)
+          if (!connection) continue
           if (await syncConnection(context, connection)) exchanged = true
           else exchangeUnavailable = true
         } catch {

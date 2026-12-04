@@ -146,12 +146,15 @@ onMounted(() => {
 </script>
 
 <template>
-  <section class="max-w-2xl space-y-4" :aria-labelledby="headingId">
+  <section class="max-w-4xl space-y-4" :aria-labelledby="headingId">
     <h3 :id="headingId" class="text-lg font-semibold text-highlighted">
       {{ t('heading') }}
     </h3>
     <p v-if="active" class="text-sm text-muted">
       {{ t(mayEdit ? 'description' : 'readOnlyDescription') }}
+    </p>
+    <p v-if="draft && statuses.length" class="text-sm text-muted">
+      {{ t('otherEligibility') }}
     </p>
     <div v-if="active" class="flex flex-wrap gap-2">
       <ExtensionButton v-if="mayEdit" :aria-disabled="!canSave" @click="save">
@@ -181,28 +184,41 @@ onMounted(() => {
     <p v-if="feedback === 'loadFailed' || feedback === 'saveFailed'" role="alert" class="text-sm text-error">
       {{ t(feedback) }}
     </p>
-    <div v-if="draft && statuses.length" class="grid gap-4 sm:grid-cols-2">
+    <template v-if="draft && statuses.length">
       <fieldset
-        v-for="bucket in STATUS_VISIBILITY_BUCKETS" :key="bucket"
         :disabled="!mayEdit || request !== null || feedback === 'saveFailed'"
-        class="min-w-0 space-y-2 rounded-md border border-default p-3">
-        <legend class="px-1 font-medium">
-          {{ t(bucket) }}
-        </legend>
-        <p v-if="bucket === 'other'" class="text-sm text-muted">
-          {{ t('otherEligibility') }}
-        </p>
-        <p v-if="!draft[bucket].length" class="text-sm text-muted">
-          {{ t('hidden') }}
-        </p>
-        <ExtensionCheckbox
-          v-for="status in statuses" :key="status.id"
-          :required="false"
-          data-field-exclude="Checkboxes are generated from each Agency’s status catalog and have no static field identity."
-          v-bind="{ modelValue: draft[bucket].includes(status.id) }"
-          :label="locale === 'fr' ? status.nameFr : status.nameEn"
-          @update:model-value="select(bucket, status.id, $event)" />
+        class="min-w-0 overflow-x-auto rounded-md border border-default">
+        <table class="w-full min-w-[32rem] text-sm" :aria-labelledby="headingId">
+          <thead class="border-b border-default bg-elevated">
+            <tr>
+              <th scope="col" class="px-4 py-3 text-start font-semibold">
+                {{ t('status') }}
+              </th>
+              <th v-for="bucket in STATUS_VISIBILITY_BUCKETS" :key="bucket" scope="col" class="px-3 py-3 text-center font-semibold">
+                {{ t(bucket) }}
+              </th>
+            </tr>
+          </thead>
+          <tbody class="divide-y divide-default">
+            <tr v-for="status in statuses" :key="status.id">
+              <th scope="row" class="px-4 py-2 text-start font-medium">
+                {{ locale === 'fr' ? status.nameFr : status.nameEn }}
+              </th>
+              <td v-for="bucket in STATUS_VISIBILITY_BUCKETS" :key="bucket" class="px-3 py-2">
+                <div class="flex justify-center">
+                  <ExtensionCheckbox
+                    :required="false"
+                    data-field-exclude="Checkboxes are generated from each Agency’s status catalog and have no static field identity."
+                    v-bind="{ modelValue: draft[bucket].includes(status.id) }"
+                    :label="t('visibilityCell', { status: locale === 'fr' ? status.nameFr : status.nameEn, entity: t(bucket) })"
+                    :ui="{ wrapper: 'sr-only' }"
+                    @update:model-value="select(bucket, status.id, $event)" />
+                </div>
+              </td>
+            </tr>
+          </tbody>
+        </table>
       </fieldset>
-    </div>
+    </template>
   </section>
 </template>

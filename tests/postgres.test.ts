@@ -3,6 +3,7 @@ import { Kysely, PostgresDialect, sql } from 'kysely'
 import { Pool } from 'pg'
 import type {
   GcsExtensionFundingCaseIntakeReceiptInput,
+  GcsExtensionRouteEvent,
   GcsExtensionPortalAgreementSubmissionCommand,
   GcsExtensionWriteAuthorization,
   GcsPortalAdminAgencySnapshotV1,
@@ -202,7 +203,7 @@ test.skipIf(!databaseUrl)('reconciles a snapshot and retries a lost native ackno
     const wrongAgencyEvent = { context: { ...event.context, params: { agencyId: '2' } } }
     await expect(getSync(wrongAgencyEvent)).rejects.toThrow('Agency access is required')
     expect(await getSync(event)).toMatchObject({
-      state: 'queued', lastSuccessfulSyncAt: null, capabilities: { intakeAcknowledgment: false }
+      state: 'queued', lastSuccessfulSyncAt: null, capabilities: { intakeAcknowledgment: true }
     })
     retryProjection = true
     expect(await requestSync(event)).toEqual({ state: 'queued', lastSuccessfulSyncAt: null })
@@ -353,6 +354,7 @@ test.skipIf(!databaseUrl)('recovers legacy application work and atomically stage
   const receipts: unknown[] = []
   const commands: GcsExtensionFundingCaseIntakeReceiptInput[] = []
   let linkCurrent = true
+  let hasOpportunityDefault = false
   let loseReply = true
   let followUps = 0
   const server = Bun.serve({
@@ -424,6 +426,7 @@ test.skipIf(!databaseUrl)('recovers legacy application work and atomically stage
      */
     receiveFundingCaseIntake: async (trx, command) => {
       commands.push(command)
+      if (!hasOpportunityDefault) return { status: 'group_pending' }
       if (command.sourceSubmissionId === conflict.submissionId) return { status: 'application_id_conflict' }
       const saved = await sql<{ id: string }>`
         INSERT INTO connector_intake_fixture (source, command) VALUES (${command.sourceSubmissionId}, ${json(command)})
@@ -461,16 +464,19 @@ test.skipIf(!databaseUrl)('recovers legacy application work and atomically stage
     expect(await deliveries()).toMatchObject([{ sequence: applicationEntry.sequence, item_id: 'application', outcome: null }])
 
     await syncConnection(queue, liveConnection)
-    expect(commands).toHaveLength(0)
-    expect(await deliveries()).toMatchObject(entries.map(item => ({
+    expect(commands).toHaveLength(3)
+    expect(commands.every(command => command.groupId === null)).toBe(true)
+    commands.length = 0
+    expect((await deliveries()).slice(0, 3)).toMatchObject(entries.slice(0, 3).map(item => ({
       sequence: item.sequence, item_id: 'application', outcome: { reason: 'intake-group-pending', retryable: true }
     })))
-    expect(receipts).toEqual(entries.map(item => ({
+    expect(receipts.filter(receipt => (receipt as { outcome: { status: string } }).outcome.status === 'staged')).toEqual(entries.slice(0, 3).map(item => ({
       sequence: item.sequence, revision: item.revision, linkId: item.linkId, linkRevision: item.linkRevision,
       itemId: 'application', outcome: { status: 'staged', reason: 'intake-import-pending' }
     })))
 
-    const configured = { ...liveConnection, intakeGroupId: '19' }
+    hasOpportunityDefault = true
+    const configured = liveConnection
     linkCurrent = false
     await due()
     await syncConnection(queue, configured)
@@ -485,7 +491,7 @@ test.skipIf(!databaseUrl)('recovers legacy application work and atomically stage
       const exportEntry = entries[index]
       if (!exportEntry) throw new Error('Unexpected Intake command.')
       expect(command).toMatchObject({
-        opportunityId: '31', applicantRecipientId: '6', groupId: '19',
+        opportunityId: '31', applicantRecipientId: '6', groupId: null,
         sourceSubmissionId: exportEntry.submissionId, revision: 1
       })
       expect(command.sourceSystem).toMatch(/^portal-admin:[a-f0-9]{64}$/)
@@ -526,3 +532,87 @@ test.skipIf(!databaseUrl)('recovers legacy application work and atomically stage
     await db.destroy()
   }
 }, 30_000)
+
+test.skipIf(!databaseUrl)('stores and rotates an Agency connection without returning the token', async () => {
+  const db = new Kysely({ dialect: new PostgresDialect({ pool: new Pool({ connectionString: databaseUrl }) }) })
+  const { createApp, createError, eventHandler, toNodeListener } = await import('h3')
+  const { getConnectionSettings, putConnectionSettings, readAgencyConnection } = await import('../server/connection-settings.ts')
+  const rootKey = process.env.GCS_EXTENSION_SECRETS_KEY
+  const origins = process.env.GCS_SSC_PORTAL_ADMIN_ORIGINS
+  process.env.GCS_EXTENSION_SECRETS_KEY = Buffer.alloc(32, 41).toString('base64')
+  const agencyName = { en: 'Test Agency', fr: 'Agence de test' }
+  const rotatedToken = `gcs_${'y'.repeat(43)}`
+  const app = createApp().use(eventHandler(async event => {
+    if (event.path === '/v1/integration/connection') {
+      const key = event.node.req.headers.authorization
+      if (key !== `Bearer ${connection.token}` && key !== `Bearer ${rotatedToken}`) {
+        throw createError({ statusCode: 401 })
+      }
+      return { agencyId: connection.agencyId, connectionId: connection.connectionId, agencyName }
+    }
+    const context = {
+      $db: db,
+      params: { agencyId: connection.hostAgencyId },
+      gcsExtension: {
+        extensionKey: EXTENSION_KEY, config: {}, agencyConfig: {},
+        agency: { scope: { type: 'agency', agencyId: connection.hostAgencyId } },
+        writeAuthorization: {
+          lockAuthState: async () => {},
+          authorizeCurrentEntity: async () => {}
+        }
+      }
+    } satisfies GcsExtensionRouteEvent['context']
+    const request = Object.assign(event, { context })
+    try {
+      return await (event.method === 'GET' ? getConnectionSettings(request) : putConnectionSettings(request))
+    } catch (error) {
+      throw createError(error instanceof Error ? error : { statusCode: 500 })
+    }
+  }))
+  const { createServer } = await import('node:http')
+  const server = createServer(toNodeListener(app))
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+  const address = server.address()
+  if (!address || typeof address === 'string') throw new Error('Fixture server address is missing.')
+  const origin = `http://127.0.0.1:${address.port}`
+  process.env.GCS_SSC_PORTAL_ADMIN_ORIGINS = origin
+  const endpoint = origin + '/connection'
+  const save = (token: string, targetOrigin = origin, connectionId = connection.connectionId) => fetch(endpoint, {
+    method: 'PUT', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ token, origin: targetOrigin, connectionId })
+  })
+  try {
+    await db.schema.createSchema('extensions').execute()
+    await db.transaction().execute(trx => migration.up(trx))
+    await sql`CREATE TABLE extensions.secret_entry (
+      id bigserial PRIMARY KEY, extension_key text NOT NULL, owner_type text NOT NULL,
+      owner_id text NOT NULL, secret_key text NOT NULL, ciphertext text NOT NULL,
+      iv text NOT NULL, auth_tag text NOT NULL, algorithm text NOT NULL,
+      key_version integer NOT NULL, metadata jsonb NOT NULL, updated_at timestamptz,
+      _deleted boolean NOT NULL
+    )`.execute(db)
+    expect((await save(connection.token, 'https://unapproved.example.test')).status).toBe(409)
+    expect((await save(connection.token, origin, 'different-connection')).status).toBe(409)
+    expect((await save(`gcs_${'z'.repeat(43)}`)).status).toBe(409)
+    const saved = await save(connection.token)
+    expect(saved.status).toBe(200)
+    expect(await saved.json()).toEqual({
+      configured: true, agencyName, connectionId: connection.connectionId, origin
+    })
+    expect((await save(rotatedToken)).status).toBe(200)
+    const readback = await fetch(endpoint)
+    expect(await readback.text()).not.toContain(rotatedToken)
+    expect(await readAgencyConnection(extensionDb(db), connection.hostAgencyId)).toEqual({ ...connection, origin, agencyName, token: rotatedToken })
+    const encrypted = await sql<{ ciphertext: string }>`SELECT ciphertext FROM extensions.secret_entry`.execute(db)
+    expect(encrypted.rows).toHaveLength(1)
+    expect(encrypted.rows[0]?.ciphertext).not.toContain(rotatedToken)
+  } finally {
+    server.close()
+    if (rootKey === undefined) delete process.env.GCS_EXTENSION_SECRETS_KEY
+    else process.env.GCS_EXTENSION_SECRETS_KEY = rootKey
+    if (origins === undefined) delete process.env.GCS_SSC_PORTAL_ADMIN_ORIGINS
+    else process.env.GCS_SSC_PORTAL_ADMIN_ORIGINS = origins
+    await db.schema.dropSchema('extensions').cascade().execute()
+    await db.destroy()
+  }
+})

@@ -1,7 +1,8 @@
 import { createGcsExtensionUserError, defineGcsExtensionRouteHandler } from '@gcs-ssc/extensions/server'
 import type { GcsExtensionRouteContext } from '@gcs-ssc/extensions/server'
 import { sql } from 'kysely'
-import { DELIVERY_TABLE, EXPORT_TABLE, nativeId, readConnections, SYNC_TABLE } from './config.ts'
+import { DELIVERY_TABLE, EXPORT_TABLE, nativeId, SYNC_TABLE } from './config.ts'
+import { readAgencyConnection } from './connection-settings.ts'
 import { extensionDb, owner } from './database.ts'
 import { matchesBinding, syncTransaction } from './sync.ts'
 
@@ -26,9 +27,9 @@ const scope = (context: GcsExtensionRouteContext) => {
  * @param agencyId Resolved GCS Agency ID.
  * @returns Agency binding or safe configuration error.
  */
-const connectionFor = (agencyId: string) => {
+const connectionFor = async (db: ReturnType<typeof extensionDb>, agencyId: string) => {
   try {
-    return { connection: readConnections().find(candidate => candidate.hostAgencyId === agencyId), error: null }
+    return { connection: await readAgencyConnection(db, agencyId), error: null }
   } catch {
     return { connection: undefined, error: 'connection-configuration-invalid' }
   }
@@ -36,11 +37,11 @@ const connectionFor = (agencyId: string) => {
 
 export const getSync = defineGcsExtensionRouteHandler(async context => {
   const agencyId = scope(context)
-  const configured = connectionFor(agencyId)
-  const connection = configured.connection
   const db = extensionDb(context.db)
+  const configured = await connectionFor(db, agencyId)
+  const connection = configured.connection
   const saved = await db.selectFrom(SYNC_TABLE).selectAll().where('agency_id', '=', agencyId).executeTakeFirst()
-  const capabilities = { organizationVerification: false, intakeAcknowledgment: Boolean(connection?.intakeGroupId) }
+  const capabilities = { organizationVerification: false, intakeAcknowledgment: Boolean(connection) }
   if (!connection || (saved && !matchesBinding(saved, connection))) {
     return {
       state: connection || configured.error ? 'failed' : 'unconfigured',
@@ -91,7 +92,7 @@ export const getSync = defineGcsExtensionRouteHandler(async context => {
 
 export const requestSync = defineGcsExtensionRouteHandler(async context => {
   const agencyId = scope(context)
-  const { connection } = connectionFor(agencyId)
+  const { connection } = await connectionFor(extensionDb(context.db), agencyId)
   const authorization = context.writeAuthorization
   if (!connection || !authorization) {
     throw createGcsExtensionUserError({

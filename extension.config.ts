@@ -15,16 +15,17 @@ export default defineGcsExtension({
     'agency-only-configuration', 'configuration-access', 'server-handlers', 'server-handler-rbac',
     'migrations', 'audit-ownership', 'extension-lifecycle-hooks', 'background-queue', 'agreement-submission-receipt', 'portal-agency-context-v1',
     'scheduled-intake-import', 'funding-case-intake-receipt',
-    'agency-config', 'extension-ui', 'extension-api-client', 'agency-workspace', 'agency-workspace-navigation'
+    'agency-config', 'extension-secrets', 'extension-ui', 'extension-api-client', 'agency-workspace', 'agency-workspace-navigation'
   ],
   admin: {
     agency: { path: './components/AgencyWorkspace.vue' },
     agencyWorkspace: {
       navigation: { category: 'management', order: 81 },
-      label: { en: 'Portal Admin sync', fr: 'Synchronisation Administration du portail' },
+      label: { en: 'Portal', fr: 'Portail' },
       icon: 'i-lucide-refresh-cw',
       tabs: [
         { id: 'sync', label: { en: 'Sync', fr: 'Synchronisation' }, icon: 'i-lucide-refresh-cw' },
+        { id: 'connection-settings', label: { en: 'Connection settings', fr: 'Paramètres de connexion' }, icon: 'i-lucide-key-round' },
         { id: 'status-visibility', label: { en: 'Status visibility', fr: 'Visibilité des statuts' }, icon: 'i-lucide-eye' }
       ]
     }
@@ -42,6 +43,16 @@ export default defineGcsExtension({
     { path: './server/migrations/0003_status_visibility.ts' }
   ],
   serverHandlers: [
+    {
+      route: '/agencies/[agencyId]/connection', method: 'get',
+      rbac: { subject: 'agency', action: 'delete', agency: { param: 'agencyId' } },
+      path: './server/api/connection.get.ts'
+    },
+    {
+      route: '/agencies/[agencyId]/connection', method: 'put',
+      rbac: { subject: 'agency', action: 'delete', agency: { param: 'agencyId' } },
+      path: './server/api/connection.put.ts'
+    },
     {
       route: '/agencies/[agencyId]/status-visibility', method: 'get',
       rbac: { subject: 'agency', action: 'read', agency: { param: 'agencyId' } },

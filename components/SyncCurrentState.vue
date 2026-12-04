@@ -39,8 +39,6 @@ const request = shallowRef<'status' | 'run' | null>(null)
 const requestError = shallowRef<'loadFailed' | 'startUnconfirmed' | null>(null)
 const inProgress = computed(() => status.value?.work.state === 'queued' || status.value?.work.state === 'running')
 const shouldPoll = computed(() => inProgress.value || status.value?.work.state === 'retrying')
-const canRun = computed(() => mayRun.value && Boolean(status.value?.connection)
-  && !inProgress.value && !request.value && !requestError.value)
 const workError = computed(() => {
   const work = status.value?.work
   switch (work?.error) {
@@ -55,6 +53,27 @@ const workError = computed(() => {
     default: return work?.state === 'blocked' ? 'blocked' : work?.state === 'retrying' ? 'retrying' : null
   }
 })
+const runBlock = computed(() => {
+  if (request.value === 'run') return 'starting'
+  if (requestError.value) return requestError.value
+  if (status.value?.work.state === 'queued') return 'alreadyQueued'
+  if (status.value?.work.state === 'running') return 'alreadyRunning'
+  if (request.value === 'status' || !status.value) return 'loading'
+  if (!status.value.connection) return workError.value ?? 'unconfigured'
+  return null
+})
+const showRunBlock = shallowRef(false)
+watch(runBlock, () => { showRunBlock.value = false }, { flush: 'sync' })
+
+const requestSync = () => {
+  if (!mayRun.value) return
+  if (runBlock.value) {
+    showRunBlock.value = true
+    return
+  }
+  void fetchStatus('run')
+}
+
 const deliveryIssue = computed(() => {
   const work = status.value?.work
   switch (work?.deliveryError) {
@@ -79,7 +98,7 @@ let controller: AbortController | undefined
 
 /** @param operation Read status or request synchronization for the current agency. */
 const fetchStatus = async (operation: 'status' | 'run') => {
-  if (!active.value || request.value || (operation === 'run' && !canRun.value)) return
+  if (!active.value || request.value || (operation === 'run' && (!mayRun.value || runBlock.value))) return
 
   const current = new AbortController()
   controller = current
@@ -143,8 +162,8 @@ watch([active, shouldPoll, request, requestError], ([isActive, running, pending,
       </h3>
       <div v-if="active" class="flex flex-wrap gap-2">
         <ExtensionButton
-          v-if="mayRun" :disabled="!canRun" :loading="request === 'run'"
-          @click="fetchStatus('run')">
+          v-if="mayRun"
+          @click="requestSync">
           {{ t('sync') }}
         </ExtensionButton>
         <ExtensionButton
@@ -198,7 +217,10 @@ watch([active, shouldPoll, request, requestError], ([isActive, running, pending,
         </template>
       </p>
     </div>
-    <p v-if="requestError" role="alert" class="text-sm text-error">
+    <p v-if="showRunBlock && runBlock" role="alert" class="text-sm text-error">
+      {{ t(runBlock) }}
+    </p>
+    <p v-else-if="requestError" role="alert" class="text-sm text-error">
       {{ t(requestError) }}
     </p>
     <p v-else-if="workError === 'unconfigured'" role="status" class="text-sm text-muted">
