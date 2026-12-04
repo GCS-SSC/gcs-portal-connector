@@ -47,7 +47,10 @@ test.skipIf(!databaseUrl)('reconciles a snapshot and retries a lost native ackno
   let status: typeof selectedStatus | null = null
   let badgeNativeId = '9'
   let includeSharedIntake = false
+  let oversizedContexts: GcsPortalAdminAgencySnapshotV1['contexts'] | null = null
   let loseNextContextResponse = false
+  const snapshotRequests: unknown[] = []
+  let loseFinalizeResponse = true
   const server = Bun.serve({
     port: 0,
     /**
@@ -65,6 +68,17 @@ test.skipIf(!databaseUrl)('reconciles a snapshot and retries a lost native ackno
           return Response.json({ invalid: 'simulated lost reply' })
         }
         return Response.json({ batchId: requestBody.batchId, sourceRevision: requestBody.sourceRevision })
+      }
+      if (url.pathname.endsWith('/context-snapshots')) {
+        const input = await request.json()
+        snapshotRequests.push(input)
+        const { batchId, sourceRevision, pageIndex } = input
+        if (input.kind === 'page') return Response.json({ batchId, sourceRevision, pageIndex })
+        if (loseFinalizeResponse) {
+          loseFinalizeResponse = false
+          return new Response(null, { status: 503 })
+        }
+        return Response.json({ batchId, sourceRevision })
       }
       if (url.pathname.endsWith('/receipts')) {
         const requestBody = await request.json()
@@ -123,7 +137,7 @@ test.skipIf(!databaseUrl)('reconciles a snapshot and retries a lost native ackno
         nativeApplications: [{ id: '99', proponentId: '6', sharedAt: entry.createdAt, status }]
       } }] }
     }
-    return { agencyId, sourceRevision, contexts }
+    return { agencyId, sourceRevision, contexts: oversizedContexts ?? contexts }
   }
   const authorization = {
     lockAuthState: async (trx: unknown) => {
@@ -291,18 +305,45 @@ test.skipIf(!databaseUrl)('reconciles a snapshot and retries a lost native ackno
 
     sourceRevision++
     contexts = Array.from({ length: 101 }, (_, index) => ({ ...projectedContext, id: String(index) }))
-    await tick()
-    expect(batches).toHaveLength(4)
-    const blocked = await connector.selectFrom(SYNC_TABLE).selectAll().executeTakeFirstOrThrow()
-    expect(blocked.projection_error).toBe('admin-complete-snapshot-limit')
-    expect(blocked.published_revision).toBe(3)
     feedAvailable = false
     expect(await tick()).toBe(false)
     expect(batches).toHaveLength(4)
+    expect(snapshotRequests).toMatchObject([
+      { kind: 'page', pageIndex: 0, pageCount: 2 },
+      { kind: 'page', pageIndex: 1, pageCount: 2 },
+      { kind: 'finalize', pageCount: 2 }
+    ])
     expect(await connector.selectFrom(SYNC_TABLE).selectAll().executeTakeFirstOrThrow()).toMatchObject({
-      cycle_started_at: null, feed_error: 'admin-http-503', last_success_at: blocked.last_success_at
+      cycle_started_at: null, projection_error: 'admin-http-503', feed_error: 'admin-http-503', published_revision: 3
     })
     feedAvailable = true
+    await tick()
+    expect(snapshotRequests.slice(3)).toEqual(snapshotRequests.slice(0, 3))
+    expect(await connector.selectFrom(SYNC_TABLE).selectAll().executeTakeFirstOrThrow()).toMatchObject({
+      published_revision: sourceRevision, pending_batch: null, projection_error: null
+    })
+    sourceRevision++
+    oversizedContexts = Array.from({ length: 20 }, (_, index) => ({
+      ...projectedOpportunity,
+      id: String(index + 100),
+      context: {
+        ...projectedOpportunity.context,
+        nativeApplications: Array.from({ length: 250 }, (_, item) => ({
+          id: String(item + 1), proponentId: '6', sharedAt: entry.createdAt, status: selectedStatus
+        }))
+      }
+    }))
+    expect(Buffer.byteLength(JSON.stringify(oversizedContexts))).toBeGreaterThan(4 * 1024 * 1024)
+    const beforeLargeRequest = snapshotRequests.length
+    await tick()
+    expect(snapshotRequests.slice(beforeLargeRequest)).toMatchObject([
+      { kind: 'page', pageIndex: 0, pageCount: 2 },
+      { kind: 'page', pageIndex: 1, pageCount: 2 },
+      { kind: 'finalize', pageCount: 2 }
+    ])
+    expect(snapshotRequests.slice(beforeLargeRequest).every(body => Buffer.byteLength(JSON.stringify(body)) <= 4 * 1024 * 1024)).toBe(true)
+    expect((await connector.selectFrom(SYNC_TABLE).select('published_revision').executeTakeFirstOrThrow()).published_revision)
+      .toBe(sourceRevision)
     sourceRevision++
     includeSharedIntake = true
     loseNextContextResponse = true

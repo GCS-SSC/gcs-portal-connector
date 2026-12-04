@@ -187,6 +187,17 @@ export const adminClient = (connection: Connection) => {
         batchId: z.literal(batch.batchId),
         sourceRevision: z.literal(batch.sourceRevision)
       }).parse(reply)
+    },
+    pushContextPages: async (batch: { batchId: string; sourceRevision: number }, pages: unknown[][]) => {
+      const identity = { batchId: z.literal(batch.batchId), sourceRevision: z.literal(batch.sourceRevision) }
+      for (const [pageIndex, contexts] of pages.entries()) {
+        z.strictObject({ ...identity, pageIndex: z.literal(pageIndex) }).parse(await request('context-snapshots', {
+          ...batch, kind: 'page', pageIndex, pageCount: pages.length, contexts
+        }))
+      }
+      z.strictObject(identity).parse(await request('context-snapshots', {
+        ...batch, kind: 'finalize', pageCount: pages.length
+      }))
     }
   }
 }

@@ -70,7 +70,40 @@ const contexts = z.array(z.strictObject({ id: sourceId, context }))
   .refine(items => new Set(items.map(item => item.id)).size === items.length)
 
 const projection = z.object({ agencyId: nativeId, sourceRevision: revision, contexts })
-const batch = z.strictObject({ batchId: sourceId, sourceRevision: revision, contexts: contexts.refine(items => items.length <= 100) })
+const batch = z.strictObject({ batchId: sourceId, sourceRevision: revision, contexts })
+const maxRequestBytes = 4 * 1024 * 1024
+const maxSnapshotBytes = 64 * 1024 * 1024
+
+const snapshotPages = (pending: z.infer<typeof batch>) => {
+  const bytes = Buffer.byteLength(JSON.stringify(pending))
+  if (pending.contexts.length <= 100 && bytes <= maxRequestBytes) return null
+  if (bytes > maxSnapshotBytes) throw new SyncBlock('admin-complete-snapshot-size-limit')
+  const { batchId, sourceRevision } = pending
+  const emptyPageBytes = Buffer.byteLength(JSON.stringify({
+    kind: 'page', batchId, sourceRevision, pageIndex: 255, pageCount: 256, contexts: []
+  }))
+  const pages: Array<typeof pending.contexts> = []
+  let page: typeof pending.contexts = []
+  let pageBytes = emptyPageBytes
+  for (const item of pending.contexts) {
+    const itemBytes = Buffer.byteLength(JSON.stringify(item))
+    if (emptyPageBytes + itemBytes > maxRequestBytes) throw new SyncBlock('admin-complete-snapshot-size-limit')
+    if (page.length === 100 || pageBytes + itemBytes + Number(page.length > 0) > maxRequestBytes) {
+      pages.push(page)
+      page = []
+      pageBytes = emptyPageBytes
+    }
+    pageBytes += itemBytes + Number(page.length > 0)
+    page.push(item)
+  }
+  if (page.length) pages.push(page)
+  if (pages.length > 256) throw new SyncBlock('admin-complete-snapshot-limit')
+  if (pages.reduce((total, items) => total + Buffer.byteLength(JSON.stringify(items)), 0) > maxSnapshotBytes) {
+    throw new SyncBlock('admin-complete-snapshot-size-limit')
+  }
+  return pages
+}
+
 /**
  * Compare a captured snapshot with its JSONB round trip.
  * @param value JSON value to hash.
@@ -98,7 +131,6 @@ const projectSnapshot = async (authorize: GcsExtensionWriteAuthorization, trx: T
   if (!result.success) throw new SyncBlock('agency-projection-invalid')
   const snapshot = result.data
   if (snapshot.agencyId !== agencyId) throw new SyncBlock('agency-projection-scope-mismatch')
-  if (snapshot.contexts.length > 100) throw new SyncBlock('admin-complete-snapshot-limit')
   snapshot.contexts.sort((left, right) => left.id.localeCompare(right.id))
   return snapshot
 }
@@ -122,7 +154,7 @@ export const stageCurrent = async (
       return
     }
     const pending = batch.parse({ batchId: randomUUID(), sourceRevision: snapshot.sourceRevision, contexts: snapshot.contexts })
-    if (Buffer.byteLength(JSON.stringify(pending)) > 4 * 1024 * 1024) throw new SyncBlock('admin-complete-snapshot-size-limit')
+    snapshotPages(pending)
     await trx.updateTable(SYNC_TABLE).set({ pending_batch: json(pending), pending_status_ids: selections.application })
       .where('agency_id', '=', connection.hostAgencyId).execute()
   })
@@ -154,7 +186,14 @@ export const publishCurrent = async (
           return false
         }
       }
-      await adminClient(connection).pushContext(pending)
+      const client = adminClient(connection)
+      const pages = snapshotPages(pending)
+      if (pages) {
+        const { batchId, sourceRevision } = pending
+        await client.pushContextPages({ batchId, sourceRevision }, pages)
+      } else {
+        await client.pushContext(pending)
+      }
       await trx.updateTable(SYNC_TABLE).set({
         pending_batch: null, pending_status_ids: [], published_revision: pending.sourceRevision,
         published_digest: digest(pending.contexts)

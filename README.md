@@ -10,13 +10,13 @@ This agency extension publishes GCS context to Portal Admin and receives Portal 
 4. For application import, edit the **Funding Opportunity** and select a **Default assignment for Portal applications**. Set an eligible group or user. Until a default is available, a new application stays staged. Existing deployments provisioned through `GCS_SSC_PORTAL_ADMIN_CONNECTIONS` can rotate their token into encrypted storage with the same connection details. A legacy receiving group remains a fallback for Opportunities without a default.
 5. Open **Sync** and select **Sync current state** to queue work. If a request cannot be submitted, the button explains the current blocker. **Refresh status** shows the last successful sync and any delivery issues. Level 1 normally runs every five minutes and can wait longer during retry backoff.
 
-Each Admin context batch replaces the complete connection snapshot. The connector rejects oversized batches and keeps the prior publication available. It persists submitted evidence before moving the cursor and commits native outcomes before acknowledging Admin. During disablement it retains staged evidence, checkpoints, and receipts.
+Each Admin publication replaces the complete connection snapshot. Small snapshots use a single request. Larger snapshots are uploaded in replayable pages of up to 100 contexts and 4 MiB each, then finalized together. Interrupted uploads keep the prior publication available. It persists submitted evidence before moving the cursor and commits native outcomes before acknowledging Admin. During disablement it retains staged evidence, checkpoints, and receipts.
 
 The connector is enabled under its own extension key and creates its own exchange tables. Legacy enablement, queue history and delivery state are outside this cutover.
 
 ## Current Admin dependencies
 
-Admin accepts complete snapshots of up to 100 agreement and opportunity contexts. Larger snapshots and additional host record types require an Admin contract for a staged scan. Its decimal cursor currently has no expiry behavior. Agency-wide Proponent verification requires Admin's scoped candidate search and link commands.
+Staged snapshots are bounded to 256 pages and 64 MiB. A single context must fit in one request. Its decimal cursor currently has no expiry behavior. Agency-wide Proponent verification requires Admin's scoped candidate search and link commands.
 
 ## Application delivery
 
