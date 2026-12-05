@@ -56,7 +56,12 @@ const nativeApplication = z.strictObject({
 const context = z.discriminatedUnion('kind', [
   z.strictObject({
     kind: z.literal('agreement'), ...common, agreementNumber: z.string().trim().min(1).max(128).optional(),
-    proponentIds: z.array(sourceId).min(1).max(250), financial: z.array(fiscalYear).max(12)
+    proponentIds: z.array(sourceId).min(1).max(250),
+    financialFields: z.array(z.strictObject({
+      target: z.enum(['claim', 'forecast']), title: bilingual,
+      definition: z.record(z.string(), z.json()), nativeDefinition: z.json()
+    })).optional(),
+    financial: z.array(fiscalYear).max(12)
       .refine(years => new Set(years.map(year => year.balance.periodStart)).size === years.length)
       .default([])
   }),

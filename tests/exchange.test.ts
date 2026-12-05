@@ -83,14 +83,13 @@ test('leaves submissions staged when the native receipt SDK is missing', async (
   expect(receive).not.toHaveBeenCalled()
 })
 
-test('passes mapped custom fields to the receipt SDK and leaves missing required answers to native validation', async () => {
+test('passes pinned field definitions and accepts a receipt with omitted custom answers', async () => {
   const receive = mock(async (
     _db: unknown, command: GcsExtensionPortalAgreementSubmissionCommand
-  ): Promise<GcsExtensionPortalAgreementSubmissionResult> => (
-    command.payload.customFields?.['17'] === undefined
-      ? { status: 'blocked', reason: 'missing-required-custom-fields' }
-      : { status: 'received', targetId: '9', agreementSubmissionId: '10' }
-  ))
+  ): Promise<GcsExtensionPortalAgreementSubmissionResult> => {
+    expect(command.payload).toMatchObject({ customFieldDefinitions: [{ id: '17' }] })
+    return { status: 'received', targetId: '9', agreementSubmissionId: '10' }
+  })
   const authorization = {
     lockAuthState: async () => {},
     authorizeCurrentEntity: async () => {},
@@ -103,14 +102,16 @@ test('passes mapped custom fields to the receipt SDK and leaves missing required
   }
   const [item] = entry.payload.items
   if (!item) throw new Error('Expected a financial item in the fixture.')
-  const { customFields: _mapped, ...payload } = item.delivery.payload
+  const { customFields: _mapped, ...basePayload } = item.delivery.payload
+  const payload = { ...basePayload, customFieldDefinitions: [{ id: '17' }] }
 
-  expect(await receiveFinancial(authorization, undefined, { ...command, delivery: item.delivery }))
+  expect(await receiveFinancial(authorization, undefined, { ...command, delivery: { kind: 'claim', payload: { ...payload, customFields: requiredAnswers } } }))
     .toMatchObject({ status: 'imported', nativeId: '9' })
   expect(receive.mock.calls[0]?.[1].payload.customFields).toEqual(requiredAnswers)
   expect(await receiveFinancial(authorization, undefined, {
     ...command, delivery: { kind: 'claim', payload }
-  })).toEqual({ status: 'blocked', reason: 'missing-required-custom-fields', retryable: true })
+  })).toMatchObject({ status: 'imported', nativeId: '9' })
+  expect(receive.mock.calls[1]?.[1].payload.customFields).toBeUndefined()
   expect(await receiveFinancial(authorization, undefined, {
     ...command, delivery: { kind: 'claim', payload: { ...payload, customFields: ['invalid map'] } }
   })).toEqual({ status: 'blocked', reason: 'invalid-native-financial-mapping' })

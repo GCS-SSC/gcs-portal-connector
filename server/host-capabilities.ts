@@ -12,6 +12,7 @@ const nativeScope = {
   streamId: nativeId,
   fiscalYearId: nativeId,
   applicantRecipientId: nativeId,
+  customFieldDefinitions: z.array(z.json()).optional(),
   customFields: z.record(z.string(), z.json()).optional()
 }
 

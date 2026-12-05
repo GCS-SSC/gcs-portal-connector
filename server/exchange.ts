@@ -34,7 +34,7 @@ const submission = z.looseObject({
   subject: z.enum(['agreement', 'claim', 'forecast', 'application']),
   context: z.looseObject({ kind: z.enum(['agreement', 'opportunity']), streamId: sourceId }),
   link,
-  items: z.array(item).min(1).max(12).refine(items => new Set(items.map(item => item.itemId)).size === items.length)
+  items: z.array(item).min(1).max(100).refine(items => new Set(items.map(item => item.itemId)).size === items.length)
 })
 
 const followUpFields = {
