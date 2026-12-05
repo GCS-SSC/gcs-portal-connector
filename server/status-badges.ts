@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import type { GcsExtensionWriteAuthorization } from '@gcs-ssc/extensions/server'
 import { sql } from 'kysely'
@@ -7,7 +8,8 @@ import type { Connection } from './config.ts'
 import { DELIVERY_TABLE, EXPORT_TABLE, nativeId } from './config.ts'
 import { owner } from './database.ts'
 import { exportEntry } from './exchange.ts'
-import { processingOutcomeSchema } from './host-capabilities.ts'
+import type { PortalAgreementSubmissionsV1 } from './host-capabilities.ts'
+import { processingOutcomeSchema, projectedFollowUps } from './host-capabilities.ts'
 import { readStatusVisibility } from './status-visibility.ts'
 import type { SyncTransaction } from './sync.ts'
 
@@ -16,14 +18,16 @@ import type { SyncTransaction } from './sync.ts'
  * @param options Current connection and scoped operations.
  * @param options.connection Server-provisioned Agency connection.
  * @param options.transaction Authorized connection transaction wrapper.
- * @param options.project Resolves the exact native receipt and its current status.
+ * @param options.projectStatus Resolves the exact native receipt and its current status.
+ * @param options.projectFollowUps Reads external financial follow-ups for the exact receipt.
  */
 export const reconcileStatusBadges = async (options: {
   connection: Connection
   transaction: SyncTransaction
-  project: NonNullable<GcsExtensionWriteAuthorization['projectPortalSubmissionStatusV1']>
+  projectStatus?: GcsExtensionWriteAuthorization['projectPortalSubmissionStatusV1']
+  projectFollowUps?: PortalAgreementSubmissionsV1['projectFollowUps']
 }) => {
-  const { connection, transaction, project } = options
+  const { connection, transaction, projectStatus, projectFollowUps } = options
   const identity = owner(connection)
   const client = adminClient(connection)
   const candidates = await transaction(trx => {
@@ -54,29 +58,57 @@ export const reconcileStatusBadges = async (options: {
       if (entry.kind !== 'submission' || receipt.status !== 'imported') return
 
       let error: string | null = null
-      try {
-        const contextId = nativeId.parse(entry.payload.link.contextId)
-        const proponentId = nativeId.parse(entry.payload.link.proponentId)
-        const current = await client.readStatusBadge(entry.submissionId)
-        if (current.revision === entry.revision && current.linkId === entry.linkId && current.linkRevision === entry.linkRevision
-          && current.nativeId === receipt.nativeId && current.nativeSubmissionId === receipt.nativeSubmissionId) {
-          const category = entry.payload.subject === 'agreement' ? 'other' : entry.payload.subject
-          const visibleIds = (await readStatusVisibility(trx, connection.hostAgencyId)).selections[category]
-          const projected = visibleIds.length
-            ? await project(trx, {
-                kind: receipt.kind, nativeId: receipt.nativeId, nativeSubmissionId: receipt.nativeSubmissionId,
-                opportunityOrAgreementId: contextId, proponentId, connectionId: connection.connectionId,
-                submissionId: entry.submissionId, itemId: row.item_id,
-                ...(receipt.kind === 'intake' ? { sourceSystem: intakeSourceSystem(connection) } : {})
-              })
-            : null
-          const status = projected && visibleIds.includes(projected.statusId)
-            ? statusBadge.parse({ label: projected.label, colour: projected.colour, terminal: projected.terminal })
-            : null
-          if (!isDeepStrictEqual(current.status, status)) await client.writeStatusBadge(entry.submissionId, current, status)
+      if (projectFollowUps && receipt.kind !== 'intake') {
+        try {
+          const { commandIds, ...fence } = await client.followUpFence(entry.submissionId)
+          if (entry.revision === fence.revision && entry.linkId === fence.linkId && entry.linkRevision === fence.linkRevision
+            && fence.nativeId === receipt.nativeId && fence.nativeSubmissionId === receipt.nativeSubmissionId) {
+            const events = projectedFollowUps.parse(await projectFollowUps(trx, {
+              source: { connectionId: connection.connectionId, submissionId: entry.submissionId, itemId: row.item_id,
+                sequence: entry.sequence, revision: entry.revision },
+              nativeId: fence.nativeId, nativeSubmissionId: fence.nativeSubmissionId
+            }))
+            const known = new Set(commandIds)
+            for (const { eventId, ...followUp } of events) {
+              const hash = createHash('sha256').update(JSON.stringify([entry.submissionId, entry.revision, eventId])).digest('hex')
+              const commandId = `gcs-project-${hash}`
+              if (known.has(commandId)) continue
+              await client.projectFollowUp(entry.submissionId, { ...fence, ...followUp, commandId })
+              known.add(commandId)
+              fence.sequence++
+            }
+          }
+        } catch (failure) {
+          if (!(failure instanceof AdminResponseError) || (failure.status !== 404 && failure.status !== 409)) {
+            error = 'follow-up-projection-retry-required'
+          }
         }
-      } catch (failure) {
-        if (!(failure instanceof AdminResponseError) || failure.status !== 404) error = 'status-badge-retry-required'
+      }
+      if (projectStatus) {
+        try {
+          const contextId = nativeId.parse(entry.payload.link.contextId)
+          const proponentId = nativeId.parse(entry.payload.link.proponentId)
+          const current = await client.readStatusBadge(entry.submissionId)
+          if (current.revision === entry.revision && current.linkId === entry.linkId && current.linkRevision === entry.linkRevision
+            && current.nativeId === receipt.nativeId && current.nativeSubmissionId === receipt.nativeSubmissionId) {
+            const category = entry.payload.subject === 'agreement' ? 'other' : entry.payload.subject
+            const visibleIds = (await readStatusVisibility(trx, connection.hostAgencyId)).selections[category]
+            const projected = visibleIds.length
+              ? await projectStatus(trx, {
+                  kind: receipt.kind, nativeId: receipt.nativeId, nativeSubmissionId: receipt.nativeSubmissionId,
+                  opportunityOrAgreementId: contextId, proponentId, connectionId: connection.connectionId,
+                  submissionId: entry.submissionId, itemId: row.item_id,
+                  ...(receipt.kind === 'intake' ? { sourceSystem: intakeSourceSystem(connection) } : {})
+                })
+              : null
+            const status = projected && visibleIds.includes(projected.statusId)
+              ? statusBadge.parse({ label: projected.label, colour: projected.colour, terminal: projected.terminal })
+              : null
+            if (!isDeepStrictEqual(current.status, status)) await client.writeStatusBadge(entry.submissionId, current, status)
+          }
+        } catch (failure) {
+          if (!(failure instanceof AdminResponseError) || failure.status !== 404) error ??= 'status-badge-retry-required'
+        }
       }
       await trx.updateTable(DELIVERY_TABLE).set({ status_checked_at: sql<Date>`now()`, status_error: error })
         .where(eb => eb.and(key)).execute()

@@ -38,6 +38,8 @@ In the Agency workspace, **Status visibility** lists the Agency's status catalog
 
 The Level 1 worker sends selected statuses as applicant-facing badges on exact linked records. Moving to a private status or removing a selection clears the badge during a subsequent successful sync. The Portal manages its own submission lifecycle, including its Submitted label. Other forms need a linked native record with a GCS status. Evidence-only forms have no native status to publish. Staff-shared Intake metadata uses the Application selections for its badge.
 
+For acknowledged Claim and Forecast receipts, the exchange also reads external Requests and native return history from the public SDK. It publishes events through the current Admin revision fence and uses stable command IDs to recover after a lost response. Applicant replies and return pickup use the item identity of the matching imported financial receipt.
+
 ## Verify
 
 Run these commands from this directory after the host SDK build and workspace install.

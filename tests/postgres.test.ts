@@ -51,6 +51,20 @@ test.skipIf(!databaseUrl)('reconciles a snapshot and retries a lost native ackno
   let loseNextContextResponse = false
   const snapshotRequests: unknown[] = []
   let loseFinalizeResponse = true
+  let projectStaffEvents = false
+  let loseFirstStaffAcknowledgment = true
+  const staffCommands: { action: string; commandId: string; sequence: number }[] = []
+  const pickupExport = {
+    kind: 'return-pickup', sequence: String(BigInt(entry.sequence) + BigInt(1)), submissionId: entry.submissionId,
+    revision: entry.revision, linkId: entry.linkId, linkRevision: entry.linkRevision, linkCurrent: true, createdAt: entry.createdAt,
+    payload: {
+      action: 'return-pickup' as const, submissionId: entry.submissionId, revision: entry.revision, sequence: 4,
+      linkId: entry.linkId, linkRevision: entry.linkRevision, nativeId: '9', nativeSubmissionId: '10',
+      returnId: 'native-return', nativeRevision: 4, commandId: 'applicant-pickup'
+    }
+  }
+  let offerPickup = false
+  let applyCalls = 0
   const server = Bun.serve({
     port: 0,
     /**
@@ -82,14 +96,28 @@ test.skipIf(!databaseUrl)('reconciles a snapshot and retries a lost native ackno
       }
       if (url.pathname.endsWith('/receipts')) {
         const requestBody = await request.json()
-        expect(await getSync(event)).toMatchObject({
+        if (requestBody.itemId !== 'event') expect(await getSync(event)).toMatchObject({
           work: { state: 'running', lastSuccessAt: null, pending: 1 }
         })
         receipts.push(requestBody)
         if (receipts.length === 1) return Response.json({ invalid: 'simulated lost reply' })
         return Response.json(requestBody)
       }
-      if (url.pathname.endsWith('/follow-ups')) return Response.json({ sequence: 1, revision: 1 })
+      if (url.pathname.endsWith('/follow-ups')) {
+        if (request.method === 'GET') return Response.json({
+          revision: entry.revision, sequence: staffCommands.length + 1 + (offerPickup ? 2 : 0), linkId: entry.linkId, linkRevision: entry.linkRevision,
+          nativeId: '9', nativeSubmissionId: '10', commandIds: staffCommands.map(command => command.commandId)
+        })
+        const command = await request.json()
+        if (command.action === 'record-linked') return Response.json({ sequence: 1, revision: 1 })
+        expect(command.sequence).toBe(staffCommands.length + 1 + (offerPickup ? 2 : 0))
+        staffCommands.push(command)
+        if (loseFirstStaffAcknowledgment) {
+          loseFirstStaffAcknowledgment = false
+          return new Response(null, { status: 503 })
+        }
+        return Response.json({ sequence: command.sequence + 1, revision: 1 })
+      }
       if (url.pathname.endsWith('/status-badge')) {
         const identity = { revision: entry.revision, linkId: entry.linkId, linkRevision: entry.linkRevision,
           nativeId: badgeNativeId, nativeSubmissionId: '10' }
@@ -107,9 +135,10 @@ test.skipIf(!databaseUrl)('reconciles a snapshot and retries a lost native ackno
       if (url.pathname.endsWith('/submissions')) {
         if (!feedAvailable) return Response.json({}, { status: 503 })
         const after = url.searchParams.get('after')
-        return Response.json({ entries: after === '0' ? [entry] : [], nextCursor: entry.sequence })
+        if (offerPickup && after === entry.sequence) return Response.json({ entries: [pickupExport], nextCursor: pickupExport.sequence })
+        return Response.json({ entries: after === '0' ? [entry] : [], nextCursor: after === pickupExport.sequence ? pickupExport.sequence : entry.sequence })
       }
-      return Response.json(entry)
+      return Response.json(url.searchParams.get('sequence') === pickupExport.sequence ? pickupExport : entry)
     }
   })
   async function project(trx: unknown, agencyId: string): Promise<GcsPortalAdminAgencySnapshotV1>
@@ -168,6 +197,25 @@ test.skipIf(!databaseUrl)('reconciles a snapshot and retries a lost native ackno
         nativeCalls++
         await sql`INSERT INTO connector_native_receipt VALUES (9)`.execute(extensionDb(raw))
         return { status: 'received', agreementSubmissionId: '10', targetId: '9' }
+      },
+      applyFollowUp: async (raw, command) => {
+        expect(extensionDb(raw).isTransaction).toBe(true)
+        expect(command.source).toEqual({ connectionId: 'main', submissionId: entry.submissionId,
+          sequence: pickupExport.sequence, itemId: 'form-1', revision: 1 })
+        expect(command.evidence).toEqual(pickupExport.payload)
+        applyCalls++
+        return { status: 'applied', nativeRevision: 5 }
+      },
+      projectFollowUps: async (raw, target) => {
+        expect(extensionDb(raw).isTransaction).toBe(true)
+        expect(target).toEqual({
+          source: { connectionId: 'main', submissionId: entry.submissionId, sequence: entry.sequence, itemId: 'form-1', revision: 1 },
+          nativeId: '9', nativeSubmissionId: '10'
+        })
+        return projectStaffEvents ? [
+          { eventId: 'question-1', action: 'information-requested', threadId: 'native-thread', requestId: 'native-question', message: 'Please confirm costs.' },
+          { eventId: 'return-1', action: 'return-offered', returnId: 'native-return', nativeRevision: 4, message: 'Please revise costs.' }
+        ] : []
       }
     }
   } satisfies GcsExtensionWriteAuthorization & Record<string, unknown>
@@ -361,6 +409,22 @@ test.skipIf(!databaseUrl)('reconciles a snapshot and retries a lost native ackno
     expect(batches.at(-1)).toMatchObject({ sourceRevision, contexts: [
       { context: { nativeApplications: [{ id: '99', status: null }] } }
     ] })
+    projectStaffEvents = true
+    await tick()
+    expect(staffCommands.map(command => [command.action, command.sequence])).toEqual([['information-requested', 1]])
+    expect(await getSync(event)).toMatchObject({ work: { deliveryError: 'follow-up-projection-retry-required' } })
+    await tick()
+    expect(staffCommands.map(command => [command.action, command.sequence])).toEqual([['information-requested', 1], ['return-offered', 2]])
+    expect(await getSync(event)).toMatchObject({ work: { deliveryError: null } })
+    await tick()
+    expect(staffCommands).toHaveLength(2)
+    offerPickup = true
+    await tick()
+    expect(applyCalls).toBe(1)
+    expect(staffCommands.at(-1)).toMatchObject({ action: 'return-confirmed', returnId: 'native-return', nativeRevision: 5, sequence: 5 })
+    await tick()
+    expect(applyCalls).toBe(1)
+    expect(staffCommands).toHaveLength(3)
   } finally {
     if (oldConnections === undefined) Reflect.deleteProperty(process.env, envKey)
     else process.env[envKey] = oldConnections

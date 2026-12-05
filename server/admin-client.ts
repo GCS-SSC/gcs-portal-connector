@@ -3,7 +3,7 @@ import { z } from 'zod'
 import type { Connection } from './config.ts'
 import { nativeId, revision, sourceId, sequence } from './config.ts'
 import { exportEntry, scopedEntry, scopedPage } from './exchange.ts'
-import type { Outcome } from './host-capabilities.ts'
+import type { Outcome, ProjectedFollowUp } from './host-capabilities.ts'
 
 /** Carries the status code without retaining the remote response body. */
 export class AdminResponseError extends Error {
@@ -71,6 +71,7 @@ type NativeFollowUp = NativeLinkFence & (
     terminal: boolean
   } }
   | { action: 'return-confirmed', returnId: string, nativeRevision: number }
+  | Omit<ProjectedFollowUp, 'eventId'>
 )
 const statusBadgeLabel = z.string().trim().min(1).refine(value => Array.from(value).length <= 255)
 export const statusBadge = z.strictObject({
@@ -148,6 +149,10 @@ export const adminClient = (connection: Connection) => {
       const response = await request(`submissions/${sourceId.parse(id)}/receipts`, receipt)
       if (!isDeepStrictEqual(response, receipt)) throw new Error('Admin returned a different acknowledgment.')
     },
+    followUpFence: async (id: string) => z.strictObject({
+      revision, sequence: z.number().int().nonnegative().max(2147483647), linkId: sourceId, linkRevision: revision,
+      nativeId, nativeSubmissionId: nativeId, commandIds: z.array(sourceId)
+    }).parse(await request(`submissions/${sourceId.parse(id)}/follow-ups`)),
     projectFollowUp: async (id: string, command: NativeFollowUp) => {
       const response = await request(`submissions/${sourceId.parse(id)}/follow-ups`, command)
       z.object({ revision: z.literal(command.revision), sequence: z.literal(command.sequence + 1) }).parse(response)

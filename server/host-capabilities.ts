@@ -2,7 +2,7 @@ import { MoneySchema } from '@gcs-ssc/extensions/money'
 import type { GcsExtensionPortalAgreementSubmissionCommand, GcsExtensionWriteAuthorization } from '@gcs-ssc/extensions/server'
 import { z } from 'zod'
 import type { FollowUpEvidence } from './exchange.ts'
-import { nativeId, revision } from './config.ts'
+import { nativeId, revision, sourceId } from './config.ts'
 
 const month = z.number().int().min(0).max(11)
 const money = MoneySchema.refine(amount => amount.amount.length <= 38 && BigInt(amount.amount) >= BigInt(0))
@@ -72,6 +72,11 @@ type Source = {
   revision: number
 }
 
+const terminalFollowUpBlocks = new Set([
+  'invalid-financial-follow-up', 'return-changed', 'request-unavailable',
+  'follow-up-command-conflict', 'request-closed', 'request-read-only'
+])
+
 export type PortalFollowUpCommand = {
   source: Source
   evidence: FollowUpEvidence
@@ -87,9 +92,19 @@ const hostFollowUpResult = z.discriminatedUnion('status', [
   hostBlocked
 ])
 
+const projectedFollowUp = z.discriminatedUnion('action', [
+  z.strictObject({ action: z.literal('information-requested'), eventId: sourceId, threadId: sourceId, requestId: sourceId, message: z.string().trim().min(1).max(20000) }),
+  z.strictObject({ action: z.literal('information-closed'), eventId: sourceId, threadId: sourceId, requestId: sourceId }),
+  z.strictObject({ action: z.literal('return-offered'), eventId: sourceId, returnId: sourceId, nativeRevision: revision, message: z.string().trim().min(1).max(500) }),
+  z.strictObject({ action: z.literal('return-withdrawn'), eventId: sourceId, returnId: sourceId, nativeRevision: revision })
+])
+export type ProjectedFollowUp = z.infer<typeof projectedFollowUp>
+export const projectedFollowUps = z.array(projectedFollowUp)
+
 export interface PortalAgreementSubmissionsV1 {
   receive(db: unknown, command: GcsExtensionPortalAgreementSubmissionCommand): Promise<z.infer<typeof hostReceiptResult>>
   applyFollowUp(db: unknown, command: PortalFollowUpCommand): Promise<z.infer<typeof hostFollowUpResult>>
+  projectFollowUps(db: unknown, command: { source: Source, nativeId: string, nativeSubmissionId: string }): Promise<ProjectedFollowUp[]>
 }
 
 /**
@@ -107,6 +122,9 @@ export const detectPortalAgreementSubmissions = (authorization: GcsExtensionWrit
       : undefined,
     applyFollowUp: 'applyFollowUp' in candidate && typeof candidate.applyFollowUp === 'function'
       ? candidate.applyFollowUp.bind(candidate)
+      : undefined,
+    projectFollowUps: 'projectFollowUps' in candidate && typeof candidate.projectFollowUps === 'function'
+      ? candidate.projectFollowUps.bind(candidate)
       : undefined
   }
 }
@@ -183,5 +201,5 @@ export const receiveFollowUp = async (
     && result.nativeRevision <= command.evidence.nativeRevision) {
     throw new Error('The host did not advance the native return revision.')
   }
-  return result.status === 'applied' ? result : { ...result, retryable: true }
+  return result.status === 'applied' || terminalFollowUpBlocks.has(result.reason) ? result : { ...result, retryable: true }
 }

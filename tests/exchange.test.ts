@@ -4,7 +4,8 @@ import type {
 } from '@gcs-ssc/extensions/server'
 import { adminClient } from '../server/admin-client.ts'
 import { immutableEvidence, exportEntry, scopedPage } from '../server/exchange.ts'
-import { receiveFinancial } from '../server/host-capabilities.ts'
+import { receiveFinancial, receiveFollowUp } from '../server/host-capabilities.ts'
+import type { PortalFollowUpCommand } from '../server/host-capabilities.ts'
 import { connection, entry, projectedContext, requiredAnswers } from './fixtures.ts'
 
 test('validates scoped, ordered Admin export pages without truncating cursors', () => {
@@ -114,4 +115,29 @@ test('passes mapped custom fields to the receipt SDK and leaves missing required
     ...command, delivery: { kind: 'claim', payload: { ...payload, customFields: ['invalid map'] } }
   })).toEqual({ status: 'blocked', reason: 'invalid-native-financial-mapping' })
   expect(receive).toHaveBeenCalledTimes(2)
+})
+
+test('settles a withdrawn return and preserves retry for temporarily unavailable native scope', async () => {
+  const authorization = { lockAuthState: async () => {}, authorizeCurrentEntity: async () => {} }
+  const command: PortalFollowUpCommand = {
+    source: { connectionId: 'main', submissionId: 'submission-1', itemId: 'form-1', sequence: entry.sequence, revision: 1 },
+    evidence: {
+      action: 'return-pickup', submissionId: 'submission-1', revision: 1, sequence: 2,
+      nativeId: '9', nativeSubmissionId: '10', nativeRevision: 3, linkId: 'link-1', linkRevision: 1,
+      returnId: 'return-1', commandId: 'pickup-1'
+    }
+  }
+  const currentLink = async () => true
+  expect(await receiveFollowUp(authorization, undefined, command, currentLink)).toEqual({
+    status: 'staged', reason: 'return-pickup-sdk-unavailable', retryable: true
+  })
+  const receive = async () => ({ status: 'received' as const, agreementSubmissionId: '10', targetId: '9' })
+  for (const reason of ['return-changed', 'submission-scope-changed']) {
+    const applyFollowUp = async () => ({ status: 'blocked' as const, reason })
+    const result = await receiveFollowUp({ ...authorization, portalAgreementSubmissionsV1: { receive, applyFollowUp } },
+      undefined, command, currentLink)
+    expect(result).toEqual(reason === 'return-changed'
+      ? { status: 'blocked', reason }
+      : { status: 'blocked', reason, retryable: true })
+  }
 })

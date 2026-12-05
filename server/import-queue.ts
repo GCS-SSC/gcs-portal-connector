@@ -17,7 +17,7 @@ import { APPLICATION_ITEM_ID, exportEntry, immutableEvidence, isApplicationExpor
 import type { ExportEntry } from './exchange.ts'
 import { receiveApplication } from './application.ts'
 import type { ProcessingOutcome } from './host-capabilities.ts'
-import { outcomeSchema, processingOutcomeSchema, receiveFinancial, receiveFollowUp } from './host-capabilities.ts'
+import { detectPortalAgreementSubmissions, outcomeSchema, processingOutcomeSchema, receiveFinancial, receiveFollowUp } from './host-capabilities.ts'
 import { reconcileStatusBadges } from './status-badges.ts'
 
 const retryAt = sql<Date>`now() + interval '5 minutes'`
@@ -116,12 +116,16 @@ const importItem = async (input: {
       .where(`${EXPORT_TABLE}.connection_id`, '=', connection.connectionId)
       .where('submission_id', '=', entry.submissionId)
       .where(`${EXPORT_TABLE}.sequence`, '<', entry.sequence)
+      .where(sql<string>`evidence->>'kind'`, '=', 'submission')
+      .where(sql<string>`evidence->>'revision'`, '=', String(entry.revision))
+      .where(sql<string>`evidence->>'linkId'`, '=', entry.linkId)
+      .where(sql<string>`evidence->>'linkRevision'`, '=', String(entry.linkRevision))
       .where(sql<string>`outcome->>'status'`, '=', 'imported')
       .where(sql<string>`outcome->>'nativeId'`, '=', entry.payload.nativeId)
       .where(sql<string>`outcome->>'nativeSubmissionId'`, '=', entry.payload.nativeSubmissionId)
       .executeTakeFirst()
     if (!native) return { status: 'blocked', reason: 'native-follow-up-receipt-unavailable', retryable: true }
-    return receiveFollowUp(authorization, trx, { source, evidence: entry.payload }, requireCurrentLink)
+    return receiveFollowUp(authorization, trx, { source: { ...source, itemId: native.item_id }, evidence: entry.payload }, requireCurrentLink)
   }
 
   if (isApplicationExport(entry)) {
@@ -171,8 +175,14 @@ const acknowledge = async (
     })
   }
   if (outcome.status === 'applied' && entry.kind === 'return-pickup') {
+    const current = await client.followUpFence(submissionId)
+    if (current.commandIds.includes(fence.commandId)) return
+    if (current.revision !== revision || current.linkId !== linkId || current.linkRevision !== linkRevision
+      || current.nativeId !== entry.payload.nativeId || current.nativeSubmissionId !== entry.payload.nativeSubmissionId) {
+      throw new Error('The return confirmation belongs to a superseded financial receipt.')
+    }
     await client.projectFollowUp(submissionId, {
-      ...fence, action: 'return-confirmed', sequence: entry.payload.sequence, nativeId: entry.payload.nativeId,
+      ...fence, action: 'return-confirmed', sequence: current.sequence, nativeId: entry.payload.nativeId,
       nativeSubmissionId: entry.payload.nativeSubmissionId, returnId: entry.payload.returnId,
       nativeRevision: outcome.nativeRevision
     })
@@ -287,8 +297,10 @@ export const syncConnection = async (context: GcsQueueContext, connection: Conne
       })
     }
     await importAndAcknowledge(transaction, authorization, connection)
-    if (authorization.projectPortalSubmissionStatusV1) {
-      await reconcileStatusBadges({ connection, transaction, project: authorization.projectPortalSubmissionStatusV1 })
+    const projectFollowUps = detectPortalAgreementSubmissions(authorization)?.projectFollowUps
+    const projectStatus = authorization.projectPortalSubmissionStatusV1
+    if (projectStatus || projectFollowUps) {
+      await reconcileStatusBadges({ connection, transaction, projectStatus, projectFollowUps })
     }
     return transaction(async (trx, current) => {
       const outstanding = await trx.selectFrom(DELIVERY_TABLE).select('sequence')
