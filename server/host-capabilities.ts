@@ -93,10 +93,11 @@ const hostFollowUpResult = z.discriminatedUnion('status', [
   hostBlocked
 ])
 
+const reviewerName = z.string().trim().min(1).max(200).optional()
 const projectedFollowUp = z.discriminatedUnion('action', [
-  z.strictObject({ action: z.literal('information-requested'), eventId: sourceId, threadId: sourceId, requestId: sourceId, message: z.string().trim().min(1).max(20000) }),
+  z.strictObject({ action: z.literal('information-requested'), eventId: sourceId, threadId: sourceId, requestId: sourceId, message: z.string().trim().min(1).max(20000), reviewerName }),
   z.strictObject({ action: z.literal('information-closed'), eventId: sourceId, threadId: sourceId, requestId: sourceId }),
-  z.strictObject({ action: z.literal('return-offered'), eventId: sourceId, returnId: sourceId, nativeRevision: revision, message: z.string().trim().min(1).max(500) }),
+  z.strictObject({ action: z.literal('return-offered'), eventId: sourceId, returnId: sourceId, nativeRevision: revision, message: z.string().trim().min(1).max(500), reviewerName }),
   z.strictObject({ action: z.literal('return-withdrawn'), eventId: sourceId, returnId: sourceId, nativeRevision: revision })
 ])
 export type ProjectedFollowUp = z.infer<typeof projectedFollowUp>

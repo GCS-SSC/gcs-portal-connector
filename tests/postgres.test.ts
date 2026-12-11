@@ -52,8 +52,9 @@ test.skipIf(!databaseUrl)('reconciles a snapshot and retries a lost native ackno
   const snapshotRequests: unknown[] = []
   let loseFinalizeResponse = true
   let projectStaffEvents = false
+  let questionReviewerName = '  Riley Chen  '
   let loseFirstStaffAcknowledgment = true
-  const staffCommands: { action: string; commandId: string; sequence: number }[] = []
+  const staffCommands: { action: string; commandId: string; sequence: number; reviewerName?: string }[] = []
   const pickupExport = {
     kind: 'return-pickup', sequence: String(BigInt(entry.sequence) + BigInt(1)), submissionId: entry.submissionId,
     revision: entry.revision, linkId: entry.linkId, linkRevision: entry.linkRevision, linkCurrent: true, createdAt: entry.createdAt,
@@ -213,8 +214,8 @@ test.skipIf(!databaseUrl)('reconciles a snapshot and retries a lost native ackno
           nativeId: '9', nativeSubmissionId: '10'
         })
         return projectStaffEvents ? [
-          { eventId: 'question-1', action: 'information-requested', threadId: 'native-thread', requestId: 'native-question', message: 'Please confirm costs.' },
-          { eventId: 'return-1', action: 'return-offered', returnId: 'native-return', nativeRevision: 4, message: 'Please revise costs.' }
+          { eventId: 'question-1', action: 'information-requested', threadId: 'native-thread', requestId: 'native-question', message: 'Please confirm costs.', reviewerName: questionReviewerName },
+          { eventId: 'return-1', action: 'return-offered', returnId: 'native-return', nativeRevision: 4, message: 'Please revise costs.', reviewerName: 'Morgan Roy' }
         ] : []
       }
     }
@@ -413,8 +414,11 @@ test.skipIf(!databaseUrl)('reconciles a snapshot and retries a lost native ackno
     await tick()
     expect(staffCommands.map(command => [command.action, command.sequence])).toEqual([['information-requested', 1]])
     expect(await getSync(event)).toMatchObject({ work: { deliveryError: 'follow-up-projection-retry-required' } })
+    questionReviewerName = 'Riley Roy'
     await tick()
-    expect(staffCommands.map(command => [command.action, command.sequence])).toEqual([['information-requested', 1], ['return-offered', 2]])
+    expect(staffCommands.map(command => [command.action, command.sequence, command.reviewerName])).toEqual([
+      ['information-requested', 1, 'Riley Chen'], ['return-offered', 2, 'Morgan Roy']
+    ])
     expect(await getSync(event)).toMatchObject({ work: { deliveryError: null } })
     await tick()
     expect(staffCommands).toHaveLength(2)
